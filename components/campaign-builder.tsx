@@ -5,18 +5,18 @@
  *
  * Two-pane campaign editor: a control panel on the left and a live phone
  * preview on the right. Used for both creating and editing a campaign.
- *
- * Turn 1 wires the fully-functional pieces: trigger scope (specific / any /
- * next post), match mode (specific words / any word), the opening + reveal DM
- * text, public reply, and the tracked link. Button-driven delivery and the
- * follow / email / follow-up steps arrive in later turns.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
+import {
+  campaignMessages,
+  campaignSource,
+  type LoadedCampaign,
+} from "@/lib/campaign-prefill";
 import { readCache, writeCache } from "@/lib/client-cache";
 import {
   IMPORT_QUEUE_KEY,
@@ -27,38 +27,25 @@ import {
 type TriggerScope = "specific" | "any" | "next";
 type MatchMode = "specific" | "any";
 
-interface LoadedCampaign {
-  id: string;
-  name: string;
-  postId: string | null;
-  postUrl: string | null;
-  pendingNextReel: boolean;
-  matchAnyPost: boolean;
-  keywords: string[];
-  matchAnyWord: boolean;
-  dmTriggerEnabled: boolean;
-  dmMessage: string;
-  openingDmEnabled: boolean;
-  openingDmMessage: string | null;
-  openingDmButtonLabel: string | null;
-  linkButtonLabel: string | null;
-  requireFollow: boolean;
-  followPromptMessage: string | null;
-  followPromptButtonLabel: string | null;
-  followUpEnabled: boolean;
-  followUpMessage: string | null;
-  followUpDelayMinutes: number | null;
-  publicReplyEnabled: boolean;
-  publicReplyMessage: string | null;
-  publicReplyMessages: string[];
-  isActive: boolean;
-  instagramAccountId: string;
-  trackedLinks?: { destinationUrl: string; label?: string | null }[];
-}
-
 interface CampaignBuilderProps {
   mode: "new" | "edit";
   campaignId?: string;
+  sourceId?: string;
+  initialAccountId?: string;
+}
+
+function stagedImport() {
+  try {
+    const queue: ImportRow[] = JSON.parse(
+      localStorage.getItem(IMPORT_QUEUE_KEY) ?? "[]"
+    );
+    const accountId = localStorage.getItem(IMPORT_ACCOUNT_KEY);
+    if (accountId && Array.isArray(queue) && queue.length) {
+      return { queue, accountId };
+    }
+  } catch {
+    // Ignore malformed or unavailable browser storage.
+  }
 }
 
 function Section({
@@ -129,10 +116,15 @@ function Toggle({
   );
 }
 
-export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderProps) {
+export default function CampaignBuilder({
+  mode,
+  campaignId,
+  sourceId,
+  initialAccountId,
+}: CampaignBuilderProps) {
   const router = useRouter();
 
-  const [loading, setLoading] = useState(mode === "edit");
+  const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -150,36 +142,46 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [postThumb, setPostThumb] = useState<string | null>(null);
   const [postCaption, setPostCaption] = useState("");
 
-  // Post IDs already tied to another automation on this account, so the picker
-  // can flag them and the user knows not to double-assign. Maps postId ->
-  // the campaign name using it (for the tooltip).
-  const [usedPosts, setUsedPosts] = useState<Record<string, string>>({});
+  const [campaigns, setCampaigns] = useState<LoadedCampaign[]>([]);
+  const [preset, setPreset] = useState<LoadedCampaign>();
+  const accountCampaigns = useMemo(
+    () => campaigns.filter((c) => c.instagramAccountId === selectedAccountId),
+    [campaigns, selectedAccountId]
+  );
+  const usedPosts = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of accountCampaigns) {
+      if (c.postId && c.id !== campaignId) map[c.postId] = c.name;
+    }
+    return map;
+  }, [accountCampaigns, campaignId]);
 
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
   const [keywordText, setKeywordText] = useState("");
   const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
 
-  const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
-  const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
+  const [messages, setMessages] = useState(() => campaignMessages());
+  const {
+    publicReplyEnabled, publicReplyMessages,
+    openingDmEnabled, openingDmMessage, openingDmButtonLabel,
+    requireFollow, followPromptMessage, followPromptButtonLabel,
+    dmMessage, linkOpen, trackedDestinationUrl, linkButtonLabel,
+    secondLinkOpen, secondaryDestinationUrl, secondaryButtonLabel,
+    followUpEnabled, followUpMessage, followUpDelayMinutes,
+  } = messages;
+  const hasLinkToken = /\{link\}/i.test(dmMessage);
+  const linkInput = useRef<HTMLInputElement>(null);
+  const secondLinkInput = useRef<HTMLInputElement>(null);
 
-  const [openingDmEnabled, setOpeningDmEnabled] = useState(false);
-  const [openingDmMessage, setOpeningDmMessage] = useState("");
-  const [openingDmButtonLabel, setOpeningDmButtonLabel] = useState("");
+  function updateMessages(changes: Partial<typeof messages>) {
+    setMessages((prev) => ({ ...prev, ...changes }));
+  }
 
-  const [dmMessage, setDmMessage] = useState("");
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [trackedDestinationUrl, setTrackedDestinationUrl] = useState("");
-  const [linkButtonLabel, setLinkButtonLabel] = useState("Open link");
-  const [secondLinkOpen, setSecondLinkOpen] = useState(false);
-  const [secondaryDestinationUrl, setSecondaryDestinationUrl] = useState("");
-  const [secondaryButtonLabel, setSecondaryButtonLabel] = useState("Open link");
-  const [requireFollow, setRequireFollow] = useState(false);
-  const [followPromptMessage, setFollowPromptMessage] = useState("");
-  const [followPromptButtonLabel, setFollowPromptButtonLabel] =
-    useState("i'm following");
-  const [followUpEnabled, setFollowUpEnabled] = useState(false);
-  const [followUpMessage, setFollowUpMessage] = useState("");
-  const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
+  function applyPreset(source?: LoadedCampaign) {
+    setPreset(source);
+    setMessages(campaignMessages(source));
+    setError(null);
+  }
 
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
@@ -187,6 +189,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   // of returning to the campaigns list.
   const [importQueue, setImportQueue] = useState<ImportRow[] | null>(null);
   const [importTotal, setImportTotal] = useState(0);
+  const isNewCampaign = mode === "new" && !importQueue;
+  const needsLink = isNewCampaign && (
+    hasLinkToken || Boolean(preset?.trackedLinks?.length) || Boolean(secondaryDestinationUrl.trim())
+  );
 
   const keywords = useMemo(
     () =>
@@ -225,101 +231,72 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     };
   }, [selectedAccountId]);
 
-  // Load accounts (both modes need them for the preview username + selector).
+  // Resolve the source before exposing the form so a late response can never
+  // replace typing. The same campaign list also drives the post picker.
   useEffect(() => {
-    fetch("/api/dashboard/stats")
-      .then((r) => r.json())
-      .then((payload) => {
-        if (!payload.success) return;
-        const next: AccountOption[] = payload.data.instagramAccounts ?? [];
-        setAccounts(next);
-        setSelectedAccountId(
-          (prev) => prev || payload.data.selectedInstagramAccountId || next[0]?.id || ""
-        );
-      })
-      .catch(() => setAccounts([]));
-  }, []);
-
-  // Prefill when editing.
-  useEffect(() => {
-    if (mode !== "edit" || !campaignId) return;
-    fetch("/api/automations", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((payload) => {
-        if (!payload.success) return setNotFound(true);
-        const c = (payload.data as LoadedCampaign[]).find((x) => x.id === campaignId);
-        if (!c) return setNotFound(true);
-        setName(c.name);
-        setSelectedAccountId(c.instagramAccountId);
-        setTriggerScope(
-          c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
-        );
-        setPostId(c.postId);
-        setPostUrl(c.postUrl);
-        setMatchMode(c.matchAnyWord ? "any" : "specific");
-        setKeywordText(c.keywords.join(", "));
-        setDmTriggerEnabled(c.dmTriggerEnabled ?? false);
-        setPublicReplyEnabled(c.publicReplyEnabled);
-        setPublicReplyMessages(
-          c.publicReplyMessages?.length
-            ? c.publicReplyMessages
-            : c.publicReplyMessage
-              ? [c.publicReplyMessage]
-              : [""]
-        );
-        setOpeningDmEnabled(c.openingDmEnabled);
-        setOpeningDmMessage(c.openingDmMessage ?? "");
-        setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
-        setDmMessage(c.dmMessage);
-        setLinkButtonLabel(c.linkButtonLabel ?? "Open link");
-        setIsActive(c.isActive);
-        const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
-        setTrackedDestinationUrl(link);
-        setLinkOpen(Boolean(link));
-        const secondLink = c.trackedLinks?.[1];
-        setSecondaryDestinationUrl(secondLink?.destinationUrl ?? "");
-        setSecondaryButtonLabel(secondLink?.label ?? "Open link");
-        setSecondLinkOpen(Boolean(secondLink?.destinationUrl));
-        setRequireFollow(c.requireFollow ?? false);
-        setFollowPromptMessage(c.followPromptMessage ?? "");
-        setFollowPromptButtonLabel(
-          c.followPromptButtonLabel ?? "i'm following"
-        );
-        setFollowUpEnabled(c.followUpEnabled ?? false);
-        setFollowUpMessage(c.followUpMessage ?? "");
-        setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
-      })
-      .catch(() => setNotFound(true))
-      .finally(() => setLoading(false));
-  }, [mode, campaignId]);
-
-  // Track which posts on the selected account are already assigned to an
-  // automation, so the picker can highlight them. The campaign being edited is
-  // excluded — its own post should read as selected, not "taken".
-  useEffect(() => {
-    if (!selectedAccountId) return;
     let cancelled = false;
-    fetch("/api/automations", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((payload) => {
-        if (cancelled || !payload.success) return;
-        const map: Record<string, string> = {};
-        for (const a of payload.data as LoadedCampaign[]) {
-          if (!a.postId) continue;
-          if (a.instagramAccountId !== selectedAccountId) continue;
-          if (mode === "edit" && a.id === campaignId) continue;
-          map[a.postId] = a.name;
+    Promise.all([
+      fetch("/api/dashboard/stats")
+        .then((r) => r.json())
+        .catch(() => ({ success: false })),
+      fetch("/api/automations", { cache: "no-store" })
+        .then((r) => r.json())
+        .catch(() => ({ success: false })),
+    ])
+      .then(([stats, result]) => {
+        if (cancelled) return;
+        const accounts: AccountOption[] = stats.data?.instagramAccounts ?? [];
+        const list: LoadedCampaign[] = result.success ? result.data : [];
+        setAccounts(accounts);
+        setCampaigns(list);
+
+        if (mode === "edit") {
+          const c = list.find((item) => item.id === campaignId);
+          if (!c) return setNotFound(true);
+          setSelectedAccountId(c.instagramAccountId);
+          setName(c.name);
+          setTriggerScope(
+            c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
+          );
+          setPostId(c.postId);
+          setPostUrl(c.postUrl);
+          setMatchMode(c.matchAnyWord ? "any" : "specific");
+          setKeywordText(c.keywords.join(", "));
+          setDmTriggerEnabled(c.dmTriggerEnabled);
+          setIsActive(c.isActive);
+          setMessages(campaignMessages(c, "edit"));
+          return;
         }
-        setUsedPosts(map);
+
+        const staged = !sourceId && !initialAccountId && stagedImport();
+        if (staged && accounts.some((a) => a.id === staged.accountId)) {
+          setSelectedAccountId(staged.accountId);
+          setImportQueue(staged.queue);
+          setImportTotal(staged.queue.length);
+          prefillFromRow(staged.queue[0]);
+          return;
+        }
+        const accountId =
+          accounts.find((a) => a.id === initialAccountId)?.id ??
+          stats.data?.selectedInstagramAccountId ??
+          accounts[0]?.id ??
+          "";
+        const source = campaignSource(list, accountId, sourceId);
+        if (sourceId && !source) return setNotFound(true);
+        setSelectedAccountId(source?.instagramAccountId ?? accountId);
+        applyPreset(source);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setNotFound(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedAccountId, mode, campaignId]);
+  }, [mode, campaignId, sourceId, initialAccountId]);
 
-  // Prefill the editable fields from one queued import row. The reel is left
-  // unset so the user picks it per row.
   function prefillFromRow(row: ImportRow) {
     setName(row.name ?? "");
     setTriggerScope("specific");
@@ -328,41 +305,22 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setPostThumb(null);
     setPostCaption("");
     setMatchMode("specific");
+    setDmTriggerEnabled(false);
     setKeywordText((row.keywords ?? []).join(", "));
-    setDmMessage(row.dmMessage ?? "");
-    setPublicReplyEnabled(Boolean(row.publicReply));
-    setPublicReplyMessages(row.publicReply ? [row.publicReply] : [""]);
-    const hasOpening = Boolean(row.openingDmMessage);
-    setOpeningDmEnabled(hasOpening);
-    setOpeningDmMessage(row.openingDmMessage ?? "");
-    setOpeningDmButtonLabel(
-      row.openingDmButtonLabel || (hasOpening ? "Send link" : "")
-    );
-    const link = row.trackedUrl ?? "";
-    setTrackedDestinationUrl(link);
-    setLinkOpen(Boolean(link));
+    setMessages({
+      ...campaignMessages(),
+      dmMessage: row.dmMessage ?? "",
+      publicReplyEnabled: Boolean(row.publicReply),
+      publicReplyMessages: [row.publicReply || ""],
+      openingDmEnabled: Boolean(row.openingDmMessage),
+      openingDmMessage: row.openingDmMessage ?? "",
+      openingDmButtonLabel:
+        row.openingDmButtonLabel || (row.openingDmMessage ? "Send link" : ""),
+      trackedDestinationUrl: row.trackedUrl ?? "",
+      linkOpen: Boolean(row.trackedUrl),
+    });
     setError(null);
   }
-
-  // Pick up a staged CSV import (new mode only) and prefill the first row.
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (mode !== "new") return;
-    try {
-      const raw = window.localStorage.getItem(IMPORT_QUEUE_KEY);
-      const acct = window.localStorage.getItem(IMPORT_ACCOUNT_KEY);
-      if (!raw) return;
-      const queue = JSON.parse(raw) as ImportRow[];
-      if (!Array.isArray(queue) || queue.length === 0) return;
-      setImportQueue(queue);
-      setImportTotal(queue.length);
-      if (acct) setSelectedAccountId(acct);
-      prefillFromRow(queue[0]);
-    } catch {
-      // ignore a malformed queue
-    }
-  }, [mode]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   const username =
     accounts.find((a) => a.id === selectedAccountId)?.username ?? "yourbrand";
@@ -380,7 +338,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   }
 
   function ensureLinkToken() {
-    setDmMessage((cur) => (cur.includes("{link}") ? cur : `${cur.trim()} {link}`.trim()));
+    if (trackedDestinationUrl.trim() && !hasLinkToken) {
+      updateMessages({ dmMessage: `${dmMessage.trim()} {link}`.trim() });
+    }
   }
 
   async function handleSubmit(activeValue: boolean) {
@@ -394,6 +354,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (!dmMessage.trim()) return setError("Add the DM with the link.");
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError("Your opening DM needs a message and a button label.");
+
+    if (isNewCampaign) {
+      if (linkInput.current && !linkInput.current.reportValidity()) return;
+      if (secondLinkInput.current && !secondLinkInput.current.reportValidity()) return;
+    }
 
     setSaving(true);
 
@@ -445,16 +410,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             });
       const data = await res.json();
       if (data.success) {
-        // The post we just assigned is now in use. Reflect it immediately so
-        // the picker flags it on the next imported row — the fetch that builds
-        // this map doesn't re-run while the builder stays mounted through the
-        // import queue.
-        if (triggerScope === "specific" && postId) {
-          const assignedPostId = postId;
-          setUsedPosts((prev) => ({ ...prev, [assignedPostId]: payload.name }));
-        }
-        // Importing: advance to the next queued row instead of leaving.
         if (importQueue && importQueue.length > 1) {
+          // Flag the newly assigned post on the next imported row.
+          setCampaigns((prev) => [data.data, ...prev]);
           const remaining = importQueue.slice(1);
           try {
             window.localStorage.setItem(
@@ -566,7 +524,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
       {/* Top bar */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className={`flex min-w-0 items-center gap-3 ${isNewCampaign ? "flex-1" : ""}`}>
           {mode === "edit" ? (
             <>
               <span className="truncate text-sm font-semibold text-foreground">
@@ -580,6 +538,25 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 {isActive ? "LIVE" : "PAUSED"}
               </span>
             </>
+          ) : !importQueue && accountCampaigns.length > 0 ? (
+            <label className="flex min-w-0 max-w-[300px] flex-1 items-center gap-2 text-sm">
+              <span className="shrink-0 text-muted">Based on</span>
+              <select
+                value={preset?.id ?? ""}
+                disabled={saving}
+                onChange={(event) =>
+                  applyPreset(accountCampaigns.find((c) => c.id === event.target.value))
+                }
+                className="min-w-0 flex-1 truncate rounded-lg border border-border bg-surface px-2 py-2 text-sm text-foreground focus:border-accent/40"
+              >
+                {accountCampaigns.map((campaign) => (
+                  <option key={campaign.id} value={campaign.id}>
+                    {campaign.name}
+                  </option>
+                ))}
+                <option value="">Blank</option>
+              </select>
+            </label>
           ) : (
             <span className="text-sm text-muted">New campaign</span>
           )}
@@ -626,7 +603,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[300px_1fr] lg:gap-8">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr] lg:gap-8">
       {/* Left: controls */}
       <div className="space-y-8">
         {error && (
@@ -657,6 +634,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   setPostId(null);
                   setPostUrl(null);
                   setPostThumb(null);
+                  setPostCaption("");
+                  if (isNewCampaign) {
+                    setTriggerScope("specific");
+                    setMatchMode("specific");
+                    setKeywordText("");
+                    setDmTriggerEnabled(false);
+                    applyPreset(campaignSource(campaigns, id));
+                  }
                 }}
                 includeAll={false}
                 label="Instagram account"
@@ -675,6 +660,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           {triggerScope === "specific" && (
             <div className="rounded-lg border border-border p-2">
               <PostPicker
+                key={selectedAccountId}
                 selectedPostId={postId}
                 instagramAccountId={selectedAccountId}
                 usedPostIds={usedPosts}
@@ -743,7 +729,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             </span>
             <Toggle
               on={publicReplyEnabled}
-              onToggle={() => setPublicReplyEnabled(!publicReplyEnabled)}
+              onToggle={() => updateMessages({ publicReplyEnabled: !publicReplyEnabled })}
             />
           </div>
           {publicReplyEnabled && (
@@ -753,9 +739,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   <input
                     value={msg}
                     onChange={(e) =>
-                      setPublicReplyMessages((prev) =>
-                        prev.map((m, idx) => (idx === i ? e.target.value : m))
-                      )
+                      updateMessages({
+                        publicReplyMessages: publicReplyMessages.map((m, idx) =>
+                          idx === i ? e.target.value : m
+                        ),
+                      })
                     }
                     placeholder="Sent you a DM! 📩"
                     maxLength={1000}
@@ -765,9 +753,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     <button
                       type="button"
                       onClick={() =>
-                        setPublicReplyMessages((prev) =>
-                          prev.filter((_, idx) => idx !== i)
-                        )
+                        updateMessages({
+                          publicReplyMessages: publicReplyMessages.filter((_, idx) => idx !== i),
+                        })
                       }
                       className="shrink-0 px-2 text-muted hover:text-error"
                       aria-label="Remove reply"
@@ -781,7 +769,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 <button
                   type="button"
                   onClick={() =>
-                    setPublicReplyMessages((prev) => [...prev, ""])
+                    updateMessages({ publicReplyMessages: [...publicReplyMessages, ""] })
                   }
                   className="text-xs font-medium text-accent hover:underline"
                 >
@@ -802,14 +790,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               <span className="text-sm text-foreground">an opening DM</span>
               <Toggle
                 on={openingDmEnabled}
-                onToggle={() => setOpeningDmEnabled(!openingDmEnabled)}
+                onToggle={() => updateMessages({ openingDmEnabled: !openingDmEnabled })}
               />
             </div>
             {openingDmEnabled && (
               <div className="mt-3 space-y-2">
                 <textarea
                   value={openingDmMessage}
-                  onChange={(e) => setOpeningDmMessage(e.target.value)}
+                  onChange={(e) => updateMessages({ openingDmMessage: e.target.value })}
                   placeholder="Hey there! I'm so happy you're here 😊"
                   rows={3}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
@@ -817,7 +805,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 />
                 <input
                   value={openingDmButtonLabel}
-                  onChange={(e) => setOpeningDmButtonLabel(e.target.value)}
+                  onChange={(e) => updateMessages({ openingDmButtonLabel: e.target.value })}
                   placeholder="Send me the link"
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                   maxLength={64}
@@ -832,14 +820,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </span>
               <Toggle
                 on={requireFollow}
-                onToggle={() => setRequireFollow(!requireFollow)}
+                onToggle={() => updateMessages({ requireFollow: !requireFollow })}
               />
             </div>
             {requireFollow && (
               <div className="mt-3 space-y-2">
                 <textarea
                   value={followPromptMessage}
-                  onChange={(e) => setFollowPromptMessage(e.target.value)}
+                  onChange={(e) => updateMessages({ followPromptMessage: e.target.value })}
                   placeholder="quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over"
                   rows={3}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
@@ -847,7 +835,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 />
                 <input
                   value={followPromptButtonLabel}
-                  onChange={(e) => setFollowPromptButtonLabel(e.target.value)}
+                  onChange={(e) => updateMessages({ followPromptButtonLabel: e.target.value })}
                   placeholder="i'm following"
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                   maxLength={20}
@@ -867,24 +855,29 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             <span className="text-sm text-foreground">a DM with a link</span>
             <textarea
               value={dmMessage}
-              onChange={(e) => setDmMessage(e.target.value)}
+              onChange={(e) => updateMessages({ dmMessage: e.target.value })}
               placeholder="Write a message"
               rows={3}
               className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
               maxLength={1000}
             />
-            {linkOpen ? (
+            {linkOpen || needsLink ? (
               <div className="space-y-2">
                 <input
+                  ref={linkInput}
+                  type="url"
+                  required={needsLink}
                   value={trackedDestinationUrl}
-                  onChange={(e) => setTrackedDestinationUrl(e.target.value)}
+                  onChange={(e) =>
+                    updateMessages({ linkOpen: true, trackedDestinationUrl: e.target.value })
+                  }
                   onBlur={ensureLinkToken}
                   placeholder="https://yourlink.com/offer"
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                 />
                 <input
                   value={linkButtonLabel}
-                  onChange={(e) => setLinkButtonLabel(e.target.value)}
+                  onChange={(e) => updateMessages({ linkButtonLabel: e.target.value })}
                   placeholder="Button label (e.g. Open link)"
                   maxLength={20}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
@@ -892,14 +885,18 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 {secondLinkOpen ? (
                   <div className="space-y-2 border-t border-border pt-2">
                     <input
+                      ref={secondLinkInput}
+                      type="url"
                       value={secondaryDestinationUrl}
-                      onChange={(e) => setSecondaryDestinationUrl(e.target.value)}
+                      onChange={(e) =>
+                        updateMessages({ secondaryDestinationUrl: e.target.value })
+                      }
                       placeholder="https://yourlink.com/second"
                       className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                     />
                     <input
                       value={secondaryButtonLabel}
-                      onChange={(e) => setSecondaryButtonLabel(e.target.value)}
+                      onChange={(e) => updateMessages({ secondaryButtonLabel: e.target.value })}
                       placeholder="Second button label"
                       maxLength={20}
                       className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
@@ -908,7 +905,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setSecondLinkOpen(true)}
+                    onClick={() => updateMessages({ secondLinkOpen: true })}
                     className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
                   >
                     + Add A Second Link
@@ -918,7 +915,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             ) : (
               <button
                 type="button"
-                onClick={() => setLinkOpen(true)}
+                onClick={() => updateMessages({ linkOpen: true })}
                 className="w-full rounded-lg border border-border py-2 text-sm text-muted hover:text-foreground"
               >
                 + Add A Link
@@ -935,14 +932,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </span>
               <Toggle
                 on={followUpEnabled}
-                onToggle={() => setFollowUpEnabled(!followUpEnabled)}
+                onToggle={() => updateMessages({ followUpEnabled: !followUpEnabled })}
               />
             </div>
             {followUpEnabled && (
               <div className="mt-3 space-y-2">
                 <textarea
                   value={followUpMessage}
-                  onChange={(e) => setFollowUpMessage(e.target.value)}
+                  onChange={(e) => updateMessages({ followUpMessage: e.target.value })}
                   placeholder="Btw just wanted to say thanks for following me, I appreciate the support 🙌"
                   rows={3}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
@@ -956,9 +953,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                     max={1440}
                     value={followUpDelayMinutes}
                     onChange={(e) =>
-                      setFollowUpDelayMinutes(
-                        Math.max(0, Math.min(1440, Math.floor(Number(e.target.value) || 0)))
-                      )
+                      updateMessages({
+                        followUpDelayMinutes: Math.max(
+                          0, Math.min(1440, Math.floor(Number(e.target.value) || 0))
+                        ),
+                      })
                     }
                     className="w-20 rounded-lg border border-border bg-surface px-2 py-1 text-sm text-foreground focus:border-accent/40 focus:outline-none"
                   />
