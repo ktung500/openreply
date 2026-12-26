@@ -9,6 +9,12 @@ function trimTrailingPunctuation(url: string) {
   return url.replace(/[.,!?;:]+$/, "");
 }
 
+export function replaceMessageUrls(message: string, replacement: string) {
+  return message.replace(new RegExp(URL_PATTERN, "gi"), (match) =>
+    replacement + match.slice(trimTrailingPunctuation(match).length)
+  );
+}
+
 export function extractFirstUrl(message: string): string | null {
   const match = message.match(URL_PATTERN);
   if (!match) return null;

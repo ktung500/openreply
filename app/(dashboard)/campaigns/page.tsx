@@ -19,21 +19,11 @@ interface Campaign {
   postId: string | null;
   postUrl: string | null;
   pendingNextReel: boolean;
-  matchAnyPost: boolean;
   keywords: string[];
-  matchAnyWord: boolean;
   dmMessage: string;
-  openingDmEnabled: boolean;
-  openingDmMessage: string | null;
-  openingDmButtonLabel: string | null;
-  publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
-  publicReplyMessages: string[];
   requireFollow: boolean;
-  followPromptMessage: string | null;
-  followPromptButtonLabel: string | null;
   isActive: boolean;
-  wholeWordMatch: boolean;
   instagramAccountId: string;
   instagramAccount: {
     username: string;
@@ -47,8 +37,6 @@ interface Campaign {
   trackedLinks: Array<{
     id: string;
     slug: string;
-    label: string | null;
-    destinationUrl: string;
     trackedUrl: string;
     _count: { clicks: number };
   }>;
@@ -237,46 +225,6 @@ export default function CampaignsPage() {
     }
   }
 
-  async function duplicateAutomation(auto: Campaign) {
-    setMenuOpenId(null);
-    const specific = !auto.matchAnyPost && !auto.pendingNextReel;
-    try {
-      const res = await fetch("/api/automations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: `${auto.name} copy`,
-          instagramAccountId: auto.instagramAccountId,
-          postId: specific ? auto.postId : null,
-          postUrl: specific ? auto.postUrl : null,
-          matchAnyPost: auto.matchAnyPost,
-          pendingNextReel: auto.pendingNextReel,
-          matchAnyWord: auto.matchAnyWord,
-          keywords: auto.keywords,
-          dmMessage: auto.dmMessage,
-          openingDmEnabled: auto.openingDmEnabled,
-          openingDmMessage: auto.openingDmMessage,
-          openingDmButtonLabel: auto.openingDmButtonLabel,
-          publicReplyEnabled: auto.publicReplyEnabled,
-          publicReplyMessages: auto.publicReplyMessages,
-          trackedDestinationUrl: auto.trackedLinks[0]?.destinationUrl ?? "",
-          secondaryDestinationUrl: auto.trackedLinks[1]?.destinationUrl ?? "",
-          secondaryButtonLabel: auto.trackedLinks[1]?.label ?? "Open link",
-          requireFollow: auto.requireFollow,
-          followPromptMessage: auto.followPromptMessage,
-          followPromptButtonLabel: auto.followPromptButtonLabel,
-          wholeWordMatch: auto.wholeWordMatch,
-          isActive: false,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) void fetchAutomations();
-      else console.error("Duplicate failed:", data.error);
-    } catch (err) {
-      console.error("Failed to duplicate:", err);
-    }
-  }
-
   if (loading) {
     return (
       <div className="space-y-4">
@@ -287,6 +235,10 @@ export default function CampaignsPage() {
     );
   }
 
+  const newCampaignHref =
+    selectedAccountId === "all"
+      ? "/campaigns/new"
+      : `/campaigns/new?instagramAccountId=${encodeURIComponent(selectedAccountId)}`;
   const query = search.trim().toLowerCase();
   const filtered = automations.filter((a) => {
     if (statusFilter === "active" && !a.isActive) return false;
@@ -327,7 +279,7 @@ export default function CampaignsPage() {
             Import
           </Link>
           <Link
-            href="/campaigns/new"
+            href={newCampaignHref}
             className="flex-1 rounded bg-accent px-4 py-2 text-center text-sm font-medium text-white hover:bg-accent-hover sm:flex-none"
           >
             New Campaign
@@ -371,7 +323,7 @@ export default function CampaignsPage() {
             Create your first comment-to-DM campaign to turn a post or reel into a measurable conversation flow.
           </p>
           <Link
-            href="/campaigns/new"
+            href={newCampaignHref}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-accent text-sm font-semibold text-white hover:bg-accent-hover transition-colors"
           >
             Create Campaign
@@ -575,12 +527,13 @@ export default function CampaignsPage() {
                         onClick={() => setMenuOpenId(null)}
                       />
                       <div className="absolute right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
-                        <button
-                          onClick={() => void duplicateAutomation(auto)}
+                        <Link
+                          href={`/campaigns/new?from=${encodeURIComponent(auto.id)}`}
+                          onClick={() => setMenuOpenId(null)}
                           className="block w-full px-3 py-2 text-left text-sm text-foreground hover:bg-surface-hover"
                         >
                           Duplicate
-                        </button>
+                        </Link>
                         <button
                           onClick={() => {
                             setMenuOpenId(null);
