@@ -12,12 +12,14 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
+import TrialReelsDialog from "@/components/trial-reels-dialog";
 
 interface Campaign {
   id: string;
   name: string;
   postId: string | null;
   postUrl: string | null;
+  extraPostIds: string[];
   pendingNextReel: boolean;
   matchAnyPost: boolean;
   keywords: string[];
@@ -61,10 +63,12 @@ export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
 
   const [campaign, setCampaign] = useState<Campaign | null>(null);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [trialReelsOpen, setTrialReelsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [postThumb, setPostThumb] = useState<string | null>(null);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<Tab>("insights");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
   const [busy, setBusy] = useState(false);
@@ -77,6 +81,7 @@ export default function CampaignDetailPage() {
         const found = (payload.data as Campaign[]).find((c) => c.id === id);
         if (!found) return setNotFound(true);
         setCampaign(found);
+        setCampaigns(payload.data);
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -97,16 +102,18 @@ export default function CampaignDetailPage() {
         .then((r) => r.json())
         .then((payload) => {
           if (!payload.success) return;
-          const hit = (
-            payload.data as {
-              id: string;
-              thumbnail_url?: string;
-              media_url?: string;
-            }[]
-          ).find((p) => p.id === campaign.postId);
-          setPostThumb(hit?.thumbnail_url ?? hit?.media_url ?? null);
+          const posts = payload.data as {
+            id: string;
+            thumbnail_url?: string;
+            media_url?: string;
+          }[];
+          setThumbs(
+            Object.fromEntries(
+              posts.map((p) => [p.id, p.thumbnail_url ?? p.media_url ?? ""])
+            )
+          );
         })
-        .catch(() => setPostThumb(null));
+        .catch(() => setThumbs({}));
     }
   }, [campaign]);
 
@@ -142,6 +149,7 @@ export default function CampaignDetailPage() {
     );
   }
 
+  const postThumb = (campaign.postId && thumbs[campaign.postId]) || null;
   const publicReplies =
     campaign.publicReplyMessages && campaign.publicReplyMessages.length > 0
       ? campaign.publicReplyMessages
@@ -209,6 +217,39 @@ export default function CampaignDetailPage() {
             <span className="text-sm text-foreground">{trigger}</span>
           </div>
         </Summary>
+
+        {campaign.postId && (
+          <Summary title="Trial reels">
+            <button
+              type="button"
+              onClick={() => setTrialReelsOpen(true)}
+              aria-label="Trial reels"
+              className="flex flex-wrap gap-2"
+            >
+              {campaign.extraPostIds.map((postId) =>
+                thumbs[postId] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    key={postId}
+                    src={thumbs[postId]}
+                    alt=""
+                    className="h-14 w-14 rounded object-cover"
+                  />
+                ) : (
+                  <span
+                    key={postId}
+                    className="grid h-14 w-14 place-items-center rounded bg-surface-hover text-[10px] text-muted"
+                  >
+                    Reel
+                  </span>
+                )
+              )}
+              <span className="grid h-14 w-14 place-items-center rounded bg-surface-hover text-lg text-muted hover:text-foreground">
+                +
+              </span>
+            </button>
+          </Summary>
+        )}
 
         <Summary title="And this comment has">
           <FieldBox>{matchText}</FieldBox>
@@ -290,6 +331,18 @@ export default function CampaignDetailPage() {
           </Summary>
         )}
       </div>
+
+      {trialReelsOpen && (
+        <TrialReelsDialog
+          campaign={campaign}
+          campaigns={campaigns}
+          onClose={() => setTrialReelsOpen(false)}
+          onSaved={(extraPostIds) => {
+            setCampaign({ ...campaign, extraPostIds });
+            setTrialReelsOpen(false);
+          }}
+        />
+      )}
 
       {/* Right: top bar + tabs */}
       <div className="space-y-4">

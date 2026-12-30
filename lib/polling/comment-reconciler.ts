@@ -68,6 +68,7 @@ export async function reconcileComments(): Promise<void> {
       id: true,
       name: true,
       postId: true,
+      extraPostIds: true,
       matchAnyPost: true,
       matchAnyWord: true,
       keywords: true,
@@ -108,6 +109,7 @@ async function sweepCampaign(
     id: string;
     name: string;
     postId: string | null;
+    extraPostIds: string[];
     matchAnyPost: boolean;
     matchAnyWord: boolean;
     keywords: string[];
@@ -150,11 +152,11 @@ async function sweepCampaign(
     return stat;
   }
 
-  // Which media this campaign covers: its own post, or the recent feed if it
-  // matches any post.
+  // Which media this campaign covers: its own post and extras, or the recent
+  // feed if it matches any post.
   const mediaIds: string[] = [];
   if (automation.postId) {
-    mediaIds.push(automation.postId);
+    mediaIds.push(automation.postId, ...automation.extraPostIds);
   } else if (automation.matchAnyPost) {
     try {
       const media = await getUserMedia(accessToken, RECENT_MEDIA_LIMIT);

@@ -15,6 +15,7 @@ import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview"
 import {
   campaignMessages,
   campaignSource,
+  usedPostNames,
   type LoadedCampaign,
 } from "@/lib/campaign-prefill";
 import { readCache, writeCache } from "@/lib/client-cache";
@@ -148,13 +149,10 @@ export default function CampaignBuilder({
     () => campaigns.filter((c) => c.instagramAccountId === selectedAccountId),
     [campaigns, selectedAccountId]
   );
-  const usedPosts = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const c of accountCampaigns) {
-      if (c.postId && c.id !== campaignId) map[c.postId] = c.name;
-    }
-    return map;
-  }, [accountCampaigns, campaignId]);
+  const usedPosts = useMemo(
+    () => usedPostNames(accountCampaigns, campaignId),
+    [accountCampaigns, campaignId]
+  );
 
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
   const [keywordText, setKeywordText] = useState("");
@@ -285,6 +283,13 @@ export default function CampaignBuilder({
         if (sourceId && !source) return setNotFound(true);
         setSelectedAccountId(source?.instagramAccountId ?? accountId);
         applyPreset(source);
+        if (sourceId && source) {
+          // The DM trigger stays off: two campaigns sharing it would both
+          // answer the same DM.
+          setMatchMode(source.matchAnyWord ? "any" : "specific");
+          setKeywordText(source.keywords.join(", "));
+          setMessages(campaignMessages(source, "duplicate"));
+        }
       })
       .catch(() => {
         if (!cancelled) setNotFound(true);
@@ -538,7 +543,7 @@ export default function CampaignBuilder({
                 {isActive ? "LIVE" : "PAUSED"}
               </span>
             </>
-          ) : !importQueue && accountCampaigns.length > 0 ? (
+          ) : isNewCampaign && !sourceId && accountCampaigns.length > 0 ? (
             <label className="flex min-w-0 max-w-[300px] flex-1 items-center gap-2 text-sm">
               <span className="shrink-0 text-muted">Based on</span>
               <select
@@ -558,7 +563,9 @@ export default function CampaignBuilder({
               </select>
             </label>
           ) : (
-            <span className="text-sm text-muted">New campaign</span>
+            <span className="truncate text-sm text-muted">
+              {sourceId && preset ? `Copy of ${preset.name}` : "New campaign"}
+            </span>
           )}
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -635,7 +642,7 @@ export default function CampaignBuilder({
                   setPostUrl(null);
                   setPostThumb(null);
                   setPostCaption("");
-                  if (isNewCampaign) {
+                  if (isNewCampaign && !sourceId) {
                     setTriggerScope("specific");
                     setMatchMode("specific");
                     setKeywordText("");
@@ -661,7 +668,7 @@ export default function CampaignBuilder({
             <div className="rounded-lg border border-border p-2">
               <PostPicker
                 key={selectedAccountId}
-                selectedPostId={postId}
+                selectedPostIds={postId ? [postId] : []}
                 instagramAccountId={selectedAccountId}
                 usedPostIds={usedPosts}
                 onSelect={handlePostSelect}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   campaignMessages,
   campaignSource,
+  usedPostNames,
   type LoadedCampaign,
 } from "../lib/campaign-prefill";
 
@@ -11,6 +12,7 @@ const source: LoadedCampaign = {
   name: "Workshop",
   postId: "old-post",
   postUrl: "https://example.org/old-post",
+  extraPostIds: ["trial-reel"],
   pendingNextReel: false,
   matchAnyPost: false,
   keywords: ["workshop"],
@@ -73,6 +75,24 @@ describe("campaign prefill", () => {
       followUpMessage: "Thanks for reading",
       followUpDelayMinutes: 45,
     });
+  });
+
+  it("keeps links and messages exactly as they are when duplicating", () => {
+    const old = { ...source, followUpMessage: "Thanks. https://example.org/last" };
+    expect(campaignMessages(old, "duplicate")).toMatchObject({
+      dmMessage: old.dmMessage,
+      trackedDestinationUrl: "https://example.org/notes",
+      secondaryDestinationUrl: "https://example.org/slides",
+      followUpMessage: old.followUpMessage,
+    });
+  });
+
+  it("flags the main post and trial reels of other campaigns as used", () => {
+    expect(usedPostNames([source])).toEqual({
+      "old-post": "Workshop",
+      "trial-reel": "Workshop",
+    });
+    expect(usedPostNames([source], source.id)).toEqual({});
   });
 
   it("supports single legacy replies and links pasted into the message", () => {

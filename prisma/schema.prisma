@@ -178,6 +178,9 @@ model Automation {
   goal           String?
   postId         String?
   postUrl        String?
+  // Other posts this campaign also covers, such as trial reels of the same
+  // video. Only used alongside a specific postId, and never contains it.
+  extraPostIds   String[] @default([])
   pendingNextReel Boolean @default(false)
   matchAnyPost   Boolean @default(false)
   keywords       String[]

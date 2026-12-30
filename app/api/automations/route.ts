@@ -85,6 +85,7 @@ const updateAutomationSchema = z.object({
   goal: z.string().min(1).max(120).optional().nullable(),
   postId: z.string().min(1).optional().nullable(),
   postUrl: z.string().url().optional().nullable(),
+  extraPostIds: z.array(z.string().min(1)).max(50).optional(),
   pendingNextReel: z.boolean().optional(),
   matchAnyPost: z.boolean().optional(),
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
@@ -522,6 +523,12 @@ export async function PATCH(request: NextRequest) {
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
+    automationData.extraPostIds = [];
+  } else if (automationData.postId || automationData.extraPostIds) {
+    const mainPostId = automationData.postId ?? existing.postId;
+    automationData.extraPostIds = [
+      ...new Set(automationData.extraPostIds ?? existing.extraPostIds),
+    ].filter((id) => id !== mainPostId);
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {

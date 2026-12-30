@@ -5,6 +5,7 @@ export interface LoadedCampaign {
   name: string;
   postId: string | null;
   postUrl: string | null;
+  extraPostIds: string[];
   pendingNextReel: boolean;
   matchAnyPost: boolean;
   keywords: string[];
@@ -41,18 +42,37 @@ export function campaignSource(
     : campaigns.find((c) => c.instagramAccountId === accountId);
 }
 
+// postId -> name of the campaign already covering it, to flag in the post picker.
+export function usedPostNames(
+  campaigns: Pick<LoadedCampaign, "id" | "name" | "postId" | "extraPostIds">[],
+  exceptId?: string
+) {
+  const map: Record<string, string> = {};
+  for (const c of campaigns) {
+    if (c.id === exceptId) continue;
+    for (const postId of [c.postId, ...c.extraPostIds]) {
+      if (postId) map[postId] = c.name;
+    }
+  }
+  return map;
+}
+
 // Only message settings belong in a preset. Names, triggers and delivery history
-// stay on the original campaign. Only editing restores actual destinations.
-export function campaignMessages(c?: LoadedCampaign, mode: "new" | "edit" = "new") {
+// stay on the original campaign. Editing and duplicating keep the actual
+// destinations; a new campaign based on a recent one starts without them.
+export function campaignMessages(
+  c?: LoadedCampaign,
+  mode: "new" | "edit" | "duplicate" = "new"
+) {
   const [primary, secondary] = c?.trackedLinks ?? [];
-  const editing = mode === "edit";
+  const exact = mode !== "new";
   const text = (message: string | null = "", replacement = "") =>
-    editing ? message ?? "" : replaceMessageUrls(message ?? "", replacement);
+    exact ? message ?? "" : replaceMessageUrls(message ?? "", replacement);
   const replies = c?.publicReplyMessages?.length
     ? c.publicReplyMessages
     : [c?.publicReplyMessage ?? ""];
   let dmMessage = text(c?.dmMessage, "{link}");
-  if (!editing && primary && !/\{link\}/i.test(dmMessage)) {
+  if (!exact && primary && !/\{link\}/i.test(dmMessage)) {
     dmMessage = `${dmMessage.trim()} {link}`;
   }
 
@@ -67,10 +87,10 @@ export function campaignMessages(c?: LoadedCampaign, mode: "new" | "edit" = "new
     followPromptButtonLabel: c?.followPromptButtonLabel ?? "i'm following",
     dmMessage,
     linkOpen: Boolean(primary),
-    trackedDestinationUrl: editing ? primary?.destinationUrl ?? "" : "",
+    trackedDestinationUrl: exact ? primary?.destinationUrl ?? "" : "",
     linkButtonLabel: c?.linkButtonLabel ?? "Open link",
     secondLinkOpen: Boolean(secondary),
-    secondaryDestinationUrl: editing ? secondary?.destinationUrl ?? "" : "",
+    secondaryDestinationUrl: exact ? secondary?.destinationUrl ?? "" : "",
     secondaryButtonLabel: secondary?.label ?? "Open link",
     followUpEnabled: c?.followUpEnabled ?? false,
     followUpMessage: text(c?.followUpMessage),

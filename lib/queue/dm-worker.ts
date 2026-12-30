@@ -213,8 +213,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 
   const automations = await prisma.automation.findMany({
     where: {
-      // Match campaigns bound to this specific post, plus any-post campaigns.
-      OR: [{ postId: mediaId }, { matchAnyPost: true }],
+      // Match campaigns covering this specific post, plus any-post campaigns.
+      OR: [
+        { postId: mediaId },
+        { extraPostIds: { has: mediaId } },
+        { matchAnyPost: true },
+      ],
       isActive: true,
       instagramAccount: {
         instagramId: instagramAccountId,
