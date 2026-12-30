@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
+import TrialReelsDialog from "@/components/trial-reels-dialog";
 import { readCache, writeCache } from "@/lib/client-cache";
 
 interface Campaign {
@@ -18,6 +19,7 @@ interface Campaign {
   goal: string | null;
   postId: string | null;
   postUrl: string | null;
+  extraPostIds: string[];
   pendingNextReel: boolean;
   keywords: string[];
   dmMessage: string;
@@ -67,6 +69,7 @@ export default function CampaignsPage() {
     postUrl: string | null;
   } | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [trialReelsFor, setTrialReelsFor] = useState<Campaign | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "paused">(
@@ -422,6 +425,11 @@ export default function CampaignsPage() {
                       2 links
                     </span>
                   )}
+                  {auto.extraPostIds.length > 0 && (
+                    <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+                      Trial reels · {auto.extraPostIds.length}
+                    </span>
+                  )}
                 </div>
 
                 {/* Keywords */}
@@ -527,6 +535,17 @@ export default function CampaignsPage() {
                         onClick={() => setMenuOpenId(null)}
                       />
                       <div className="absolute right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
+                        {auto.postId && (
+                          <button
+                            onClick={() => {
+                              setMenuOpenId(null);
+                              setTrialReelsFor(auto);
+                            }}
+                            className="block w-full px-3 py-2 text-left text-sm text-foreground hover:bg-surface-hover"
+                          >
+                            Trial reels
+                          </button>
+                        )}
                         <Link
                           href={`/campaigns/new?from=${encodeURIComponent(auto.id)}`}
                           onClick={() => setMenuOpenId(null)}
@@ -553,6 +572,22 @@ export default function CampaignsPage() {
           );
         })}
       </div>
+
+      {trialReelsFor && (
+        <TrialReelsDialog
+          campaign={trialReelsFor}
+          campaigns={automations}
+          onClose={() => setTrialReelsFor(null)}
+          onSaved={(extraPostIds) => {
+            setAutomations((prev) =>
+              prev.map((a) =>
+                a.id === trialReelsFor.id ? { ...a, extraPostIds } : a
+              )
+            );
+            setTrialReelsFor(null);
+          }}
+        />
+      )}
 
       {/* Reel lightbox */}
       {playingVideo && (

@@ -16,17 +16,28 @@ interface InstagramPost {
   id: string;
   caption?: string;
   media_type: string;
+  media_product_type?: string;
+  is_shared_to_feed?: boolean;
   media_url?: string;
   thumbnail_url?: string;
   permalink?: string;
   timestamp: string;
 }
 
+// Instagram has no trial field. A trial reel comes back as a reel that is kept
+// off the feed.
+function isTrialReel(post: InstagramPost) {
+  return post.media_product_type === "REELS" && post.is_shared_to_feed === false;
+}
+
 interface PostPickerProps {
-  selectedPostId: string | null;
+  selectedPostIds: string[];
   instagramAccountId?: string | null;
   /** postId -> name of the campaign already using it. Flagged in the grid. */
   usedPostIds?: Record<string, string>;
+  trialsFirst?: boolean;
+  /** Left out of the grid. */
+  hiddenPostId?: string | null;
   onSelect: (
     postId: string,
     postUrl?: string,
@@ -36,9 +47,11 @@ interface PostPickerProps {
 }
 
 export default function PostPicker({
-  selectedPostId,
+  selectedPostIds,
   instagramAccountId,
   usedPostIds,
+  trialsFirst,
+  hiddenPostId,
   onSelect,
 }: PostPickerProps) {
   const [posts, setPosts] = useState<InstagramPost[]>([]);
@@ -119,11 +132,14 @@ export default function PostPicker({
     );
   }
 
-  const visible = query.trim()
-    ? posts.filter((p) =>
-        (p.caption ?? "").toLowerCase().includes(query.trim().toLowerCase())
-      )
-    : posts;
+  const visible = posts.filter(
+    (p) =>
+      p.id !== hiddenPostId &&
+      (p.caption ?? "").toLowerCase().includes(query.trim().toLowerCase())
+  );
+  if (trialsFirst) {
+    visible.sort((a, b) => Number(isTrialReel(b)) - Number(isTrialReel(a)));
+  }
 
   return (
     <div className="space-y-2">
@@ -150,7 +166,7 @@ export default function PostPicker({
           )}
           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto p-1">
             {visible.map((post) => {
-              const isSelected = selectedPostId === post.id;
+              const isSelected = selectedPostIds.includes(post.id);
               const usedByName = usedPostIds?.[post.id];
               const isUsed = Boolean(usedByName) && !isSelected;
               const thumb = post.thumbnail_url ?? post.media_url;
@@ -203,6 +219,11 @@ export default function PostPicker({
                   isUsed ? "opacity-60" : ""
                 }`}
               />
+            )}
+            {isTrialReel(post) && (
+              <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                Trial
+              </span>
             )}
             {isSelected && (
               <span className="absolute bottom-0 inset-x-0 bg-accent text-white text-xs py-1">
